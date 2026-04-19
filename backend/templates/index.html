@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <title>Akıllı Otobüs Takip</title>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, sans-serif; background: #1a1a2e; color: #eee; overflow: hidden; }
+    h1 { text-align: center; padding: 10px; margin: 0; font-size: 1.1rem; background: #16213e; letter-spacing: 1px; }
+    #container { display: flex; gap: 10px; padding: 10px; height: calc(100vh - 44px); }
+    #map-wrap { flex: 1; min-width: 0; }
+    svg#map { background: #0f3460; border-radius: 8px; width: 100%; height: 100%; cursor: grab; }
+    svg#map:active { cursor: grabbing; }
+    #panel { width: 300px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+    .card { background: #16213e; border-radius: 8px; padding: 10px; flex-shrink: 0; }
+    .card h3 { margin: 0 0 6px; font-size: 0.75rem; color: #8090b0; text-transform: uppercase; letter-spacing: 1px; }
+    #sim-time { font-size: 2rem; font-weight: bold; color: #e94560; }
+    #speed-label { font-size: 0.75rem; color: #8090b0; margin-top: 2px; }
+    #speed-btns { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+    .spd { flex: 1; min-width: 38px; padding: 6px 0; border: 1px solid #0f3460; border-radius: 6px;
+           cursor: pointer; background: #0f3460; color: #aaa; font-size: 0.8rem;
+           transition: all 0.15s; text-align: center; }
+    .spd:hover { border-color: #e94560; color: #fff; }
+    .spd.active { background: #e94560; border-color: #e94560; color: #fff; font-weight: bold; }
+    #total-passengers { font-size: 1.5rem; font-weight: bold; color: #4ecca3; }
+    .bus-row, .stop-row { display: flex; justify-content: space-between; align-items: center;
+               padding: 4px 0; border-bottom: 1px solid #0f3460; font-size: 0.78rem; }
+    .bus-row:last-child, .stop-row:last-child { border-bottom: none; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+    .chg-pos { color: #4ecca3; }
+    .chg-neg { color: #e94560; }
+    #tooltip { position: fixed; background: #16213e; border: 1px solid #e94560;
+               padding: 5px 9px; border-radius: 5px; font-size: 0.78rem;
+               pointer-events: none; display: none; z-index: 999; white-space: nowrap; }
+  </style>
+</head>
+<body>
+<h1>Akıllı Otobüs Takip Sistemi</h1>
+<div id="container">
+  <div id="map-wrap">
+    <svg id="map" viewBox="0 0 820 530" preserveAspectRatio="xMidYMid meet">
+      <g id="map-content">
+        <!-- Route lines -->
+        <polyline points="80,280 240,180 420,140 600,190" fill="none" stroke="#e74c3c" stroke-width="3" stroke-opacity="0.45"/>
+        <polyline points="100,420 270,360 430,320 590,360 730,310" fill="none" stroke="#3498db" stroke-width="3" stroke-opacity="0.45"/>
+        <polyline points="190,480 380,460 560,440 710,470" fill="none" stroke="#2ecc71" stroke-width="3" stroke-opacity="0.45"/>
+        <!-- Stops and buses rendered by JS -->
+        <g id="stops-layer"></g>
+        <g id="buses-layer"></g>
+      </g>
+    </svg>
+  </div>
+
+  <div id="panel">
+    <div class="card">
+      <h3>Simüle Saat</h3>
+      <div id="sim-time">--:--</div>
+      <div id="speed-label">Hız: 1x</div>
+    </div>
+    <div class="card">
+      <h3>Hız Kontrolü</h3>
+      <div id="speed-btns">
+        <button class="spd" data-speed="0.5">0.5x</button>
+        <button class="spd active" data-speed="1">1x</button>
+        <button class="spd" data-speed="2">2x</button>
+        <button class="spd" data-speed="5">5x</button>
+        <button class="spd" data-speed="10">10x</button>
+        <button class="spd" data-speed="20">20x</button>
+        <button class="spd" data-speed="50">50x</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Toplam Yolcu</h3>
+      <div id="total-passengers">—</div>
+    </div>
+    <div class="card" style="flex:1;">
+      <h3>Otobüsler</h3>
+      <div id="bus-list"></div>
+    </div>
+    <div class="card" style="flex:1;">
+      <h3>Duraklar</h3>
+      <div id="stop-list"></div>
+    </div>
+  </div>
+</div>
+<div id="tooltip"></div>
+
+<script>
+const STOPS_DATA = {
+  S1:  {x:80,  y:280, name:"Merkez",      route:"R1"},
+  S2:  {x:240, y:180, name:"Park",         route:"R1"},
+  S3:  {x:420, y:140, name:"Hastane",      route:"R1"},
+  S4:  {x:600, y:190, name:"Üniversite",   route:"R1"},
+  S5:  {x:100, y:420, name:"Garaji",       route:"R2"},
+  S6:  {x:270, y:360, name:"Çarşı",        route:"R2"},
+  S7:  {x:430, y:320, name:"İstasyon",     route:"R2"},
+  S8:  {x:590, y:360, name:"Belediye",     route:"R2"},
+  S9:  {x:730, y:310, name:"Sahil",        route:"R2"},
+  S10: {x:190, y:480, name:"Okul",         route:"R3"},
+  S11: {x:380, y:460, name:"Spor Salonu",  route:"R3"},
+  S12: {x:560, y:440, name:"AVM",          route:"R3"},
+  S13: {x:710, y:470, name:"Sanayi",       route:"R3"},
+};
+const ROUTES_DATA = {
+  R1: {stops:["S1","S2","S3","S4"],       color:"#e74c3c", name:"Kırmızı Hat"},
+  R2: {stops:["S5","S6","S7","S8","S9"],  color:"#3498db", name:"Mavi Hat"},
+  R3: {stops:["S10","S11","S12","S13"],   color:"#2ecc71", name:"Yeşil Hat"},
+};
+const BUS_CAPACITY = {B1:50, B2:50, B3:60, B4:60, B5:45, B6:45};
+
+const NS = "http://www.w3.org/2000/svg";
+const tooltip = document.getElementById("tooltip");
+let prevBusPassengers = {};
+
+// D3 Zoom & Pan
+const zoom = d3.zoom()
+  .scaleExtent([0.4, 6])
+  .on("zoom", e => {
+    document.getElementById("map-content").setAttribute("transform", e.transform);
+  });
+d3.select("#map").call(zoom);
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(NS, tag);
+  Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v));
+  return el;
+}
+
+// Draw stops
+const stopsLayer = document.getElementById("stops-layer");
+Object.entries(STOPS_DATA).forEach(([id, s]) => {
+  const color = ROUTES_DATA[s.route].color;
+  const g = svgEl("g", {});
+  const c = svgEl("circle", {cx:s.x, cy:s.y, r:7, fill:color, stroke:"#fff", "stroke-width":1.5, style:"cursor:pointer"});
+  c.id = `stop-${id}`;
+  const t = svgEl("text", {x:s.x, y:s.y-12, "text-anchor":"middle", "font-size":9, fill:"#ccc"});
+  t.id = `stop-text-${id}`;
+  t.textContent = s.name;
+  g.appendChild(c); g.appendChild(t);
+  stopsLayer.appendChild(g);
+
+  c.addEventListener("mousemove", e => {
+    const w = c.dataset.waiting ?? "?";
+    tooltip.style.display = "block";
+    tooltip.style.left = (e.clientX+12)+"px";
+    tooltip.style.top  = (e.clientY-8)+"px";
+    tooltip.textContent = `${s.name}: ${w} bekliyor`;
+  });
+  c.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+});
+
+// Draw bus placeholders
+const busesLayer = document.getElementById("buses-layer");
+["B1","B2","B3","B4","B5","B6"].forEach(id => {
+  const route = id <= "B2" ? "R1" : id <= "B4" ? "R2" : "R3";
+  const color = ROUTES_DATA[route].color;
+  const c = svgEl("circle", {r:12, fill:color, stroke:"#fff", "stroke-width":2, style:"cursor:pointer"});
+  c.id = `bus-${id}`;
+  const t = svgEl("text", {"text-anchor":"middle", "dominant-baseline":"middle",
+                            "font-size":7, fill:"#fff", "pointer-events":"none", "font-weight":"bold"});
+  t.id = `bus-lbl-${id}`;
+  t.textContent = id;
+  busesLayer.appendChild(c);
+  busesLayer.appendChild(t);
+
+  c.addEventListener("mousemove", e => {
+    tooltip.style.display = "block";
+    tooltip.style.left = (e.clientX+12)+"px";
+    tooltip.style.top  = (e.clientY-8)+"px";
+    tooltip.textContent = c.dataset.info || id;
+  });
+  c.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+});
+
+function interpolate(routeStops, posFloat) {
+  const maxIdx = routeStops.length - 1;
+  const clamped = Math.min(Math.max(posFloat, 0), maxIdx);
+  const idx = Math.floor(clamped);
+  const frac = clamped - idx;
+  const s1 = STOPS_DATA[routeStops[Math.min(idx, maxIdx)]];
+  const s2 = STOPS_DATA[routeStops[Math.min(idx+1, maxIdx)]];
+  return {x: s1.x + (s2.x - s1.x)*frac, y: s1.y + (s2.y - s1.y)*frac};
+}
+
+// Speed buttons
+document.querySelectorAll(".spd").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const speed = parseFloat(btn.dataset.speed);
+    fetch("/api/set-speed", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({speed})
+    }).then(() => {
+      document.querySelectorAll(".spd").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("speed-label").textContent = `Hız: ${speed}x`;
+    });
+  });
+});
+
+async function fetchAndRender() {
+  try {
+    const [busRes, stopRes, timeRes] = await Promise.all([
+      fetch("/api/buses"), fetch("/api/stops"), fetch("/api/sim-time")
+    ]);
+    const buses = await busRes.json();
+    const stops = await stopRes.json();
+    const timeData = await timeRes.json();
+
+    document.getElementById("sim-time").textContent = timeData.sim_time || "--:--";
+
+    // Update stops on map + panel
+    let stopListHtml = "";
+    stops.forEach(s => {
+      const el = document.getElementById(`stop-${s.stop_id}`);
+      if (el) el.dataset.waiting = s.waiting_count;
+
+      const st = document.getElementById(`stop-text-${s.stop_id}`);
+      if (st) st.textContent = `${s.stop_name}(${s.waiting_count})`;
+
+      stopListHtml += `<div class="stop-row">
+        <span>${s.stop_name}</span>
+        <span style="color:#4ecca3">${s.waiting_count} bekliyor</span>
+      </div>`;
+    });
+    document.getElementById("stop-list").innerHTML = stopListHtml || "<i style='color:#666;font-size:0.8rem'>Veri bekleniyor...</i>";
+
+    // Update buses on map + panel
+    let total = 0;
+    let listHtml = "";
+    buses.forEach(bus => {
+      const route = ROUTES_DATA[bus.route_id];
+      if (!route) return;
+      const pos = interpolate(route.stops, parseFloat(bus.position) || 0);
+      const c = document.getElementById(`bus-${bus.bus_id}`);
+      const lbl = document.getElementById(`bus-lbl-${bus.bus_id}`);
+      const cap = BUS_CAPACITY[bus.bus_id] || 50;
+
+      if (c) {
+        c.setAttribute("cx", pos.x);
+        c.setAttribute("cy", pos.y);
+        c.dataset.info = `${bus.bus_id}: ${bus.passenger_count}/${cap} yolcu, ${bus.speed_kmh} km/h`;
+      }
+      if (lbl) {
+        lbl.setAttribute("x", pos.x);
+        lbl.setAttribute("y", pos.y);
+        lbl.textContent = `${bus.bus_id}(${bus.passenger_count})`;
+      }
+
+      total += bus.passenger_count || 0;
+
+      const prev = prevBusPassengers[bus.bus_id];
+      let deltaStr = "";
+      if (prev !== undefined) {
+        const delta = bus.passenger_count - prev;
+        if (delta > 0) deltaStr = `<span class="chg-pos">(+${delta})</span>`;
+        else if (delta < 0) deltaStr = `<span class="chg-neg">(${delta})</span>`;
+        else deltaStr = `<span style="color:#8090b0">(0)</span>`;
+      }
+      prevBusPassengers[bus.bus_id] = bus.passenger_count;
+
+      listHtml += `<div class="bus-row">
+        <span><span class="dot" style="background:${route.color}"></span>${bus.bus_id} ${deltaStr}</span>
+        <span>${bus.passenger_count}/${cap}</span>
+        <span>${bus.speed_kmh} km/h</span>
+      </div>`;
+    });
+
+    document.getElementById("total-passengers").textContent = total;
+    document.getElementById("bus-list").innerHTML = listHtml || "<i style='color:#666;font-size:0.8rem'>Veri bekleniyor...</i>";
+  } catch(e) {
+    console.error("Fetch error:", e);
+  }
+}
+
+setInterval(fetchAndRender, 2000);
+fetchAndRender();
+</script>
+</body>
+</html>
